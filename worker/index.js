@@ -236,9 +236,38 @@ async function submitReview(request, env, origin) {
   return json({ ok: true, duplicate: false }, 200, origin);
 }
 
+async function discordConnectivityDiagnostic(origin) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch('https://discord.com/', {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal
+    });
+    return json({ status: response.status }, 200, origin);
+  } catch (error) {
+    const safeTypes = new Set(['TypeError', 'AbortError', 'TimeoutError', 'Error']);
+    const errorType = safeTypes.has(error?.name) ? error.name : 'Error';
+    return json({ errorType }, 502, origin);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/diagnostics/discord-connectivity') {
+      const diagnosticOrigin = validOrigin(request, env);
+      if (!diagnosticOrigin) {
+        console.warn('[reviews] origin_rejected', { origin: request.headers.get('Origin') || 'missing' });
+        return json({ errorType: 'Forbidden' }, 403);
+      }
+      if (request.method !== 'GET') return json({ errorType: 'MethodNotAllowed' }, 405, diagnosticOrigin);
+      return discordConnectivityDiagnostic(diagnosticOrigin);
+    }
+
     if (url.pathname !== '/api/reviews') return json({ ok: false, error: 'Not found.' }, 404);
     const origin = validOrigin(request, env);
     if (!origin) {
