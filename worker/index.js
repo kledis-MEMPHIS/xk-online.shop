@@ -22,15 +22,80 @@ function validOrigin(request, env) {
 }
 
 function logFailure(event, error, database = false) {
-  // Never log request bodies, customer fields, Discord responses, or secret URLs.
+  // Keep only known transport diagnostics; never emit arbitrary exception text,
+  // which could contain a URL, credential, request data, or customer content.
+  const safeErrorMessage = (value) => {
+    const patterns = [
+      /fetch failed|failed to fetch/i,
+      /network error/i,
+      /connection (?:reset|refused|timed out|aborted|closed)/i,
+      /(?:request )?timed out|timeout/i,
+      /dns(?: lookup)? (?:failed|error)|name resolution failed/i,
+      /(?:ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|UND_ERR_[A-Z_]+)/i,
+      /certificate (?:error|verify failed|has expired)|unable to verify first certificate|tls (?:error|handshake failed)|ssl error/i,
+      /socket hang up|operation was aborted|aborted/i,
+      /invalid url|failed to parse url|the string did not match expected pattern|unsupported protocol/i,
+      /redirected response|redirect mode/i,
+      /service unavailable|bad gateway|gateway timeout/i
+    ];
+    const message = String(value || '');
+    for (const pattern of patterns) {
+      const match = message.match(pattern);
+      if (match) return match[0].slice(0, 100);
+    }
+    return 'Fetch error details redacted';
+  };
   const details = { errorType: error?.name || 'Error' };
   if (database) {
     const message = String(error?.message || '');
     const safeDiagnostic = message.match(/(?:no such table|no such column): [A-Za-z_][A-Za-z0-9_]*/i)
       || message.match(/\b(?:SQLITE_BUSY|SQLITE_ERROR|SQLITE_CONSTRAINT|D1_ERROR)\b/i);
     details.databaseDiagnostic = safeDiagnostic?.[0] || 'unclassified D1 failure';
+  } else {
+    details.message = safeErrorMessage(error?.message);
+    const allowedCodes = /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|ECONNABORTED|ERR_NETWORK|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|UND_ERR_[A-Z_]+)$/i;
+    let cause = error?.cause;
+    const seenCauses = new Set();
+    const causes = [];
+    while (cause && causes.length < 3 && !seenCauses.has(cause)) {
+      seenCauses.add(cause);
+      const safeCause = { errorType: cause.name || 'Error' };
+      const message = safeErrorMessage(cause.message);
+      if (message !== 'Fetch error details redacted') safeCause.message = message;
+      if (typeof cause.code === 'string' && allowedCodes.test(cause.code)) safeCause.code = cause.code;
+      causes.push(safeCause);
+      cause = cause.cause;
+    }
+    if (causes.length) {
+      details.causes = causes;
+    }
+    if (typeof error?.code === 'string' && allowedCodes.test(error.code)) {
+      details.errorCode = error.code;
+    }
+    if (details.message === 'Fetch error details redacted' && !causes.some((entry) => entry.message || entry.code)) {
+      details.message = 'Fetch failed; no allowlisted transport detail was exposed by the runtime';
+    }
   }
   console.error(`[reviews] ${event}`, details);
+}
+
+function isValidDiscordWebhookUrl(value) {
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+
+  return parsed.protocol === 'https:'
+    && (parsed.hostname === 'discord.com' || parsed.hostname === 'discordapp.com')
+    && parsed.port === ''
+    && parsed.username === ''
+    && parsed.password === ''
+    && parsed.search === ''
+    && parsed.hash === ''
+    && /^\/api\/webhooks\/\d{17,22}\/[A-Za-z0-9_-]{1,200}$/.test(parsed.pathname);
 }
 
 function cleanText(value, limit) {
@@ -94,8 +159,8 @@ async function submitReview(request, env, origin) {
   const { review, errors } = validateReview(data || {});
   if (errors.length) return json({ ok: false, error: errors.join(' ') }, 400, origin);
 
-  const webhook = new URL(webhookUrl);
-  if (webhook.protocol !== 'https:' || webhook.hostname !== 'discord.com' || !webhook.pathname.startsWith('/api/webhooks/')) {
+  if (!isValidDiscordWebhookUrl(webhookUrl)) {
+    console.error('[reviews] invalid_webhook_secret_format');
     return json({ ok: false, error: 'Review service is not configured.' }, 503, origin);
   }
 
