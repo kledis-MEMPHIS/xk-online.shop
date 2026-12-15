@@ -21,9 +21,16 @@ function validOrigin(request, env) {
   return origin && allowed.includes(origin) ? origin : null;
 }
 
-function logFailure(event, error) {
+function logFailure(event, error, database = false) {
   // Never log request bodies, customer fields, Discord responses, or secret URLs.
-  console.error(`[reviews] ${event}`, { errorType: error?.name || 'Error' });
+  const details = { errorType: error?.name || 'Error' };
+  if (database) {
+    const message = String(error?.message || '');
+    const safeDiagnostic = message.match(/(?:no such table|no such column): [A-Za-z_][A-Za-z0-9_]*/i)
+      || message.match(/\b(?:SQLITE_BUSY|SQLITE_ERROR|SQLITE_CONSTRAINT|D1_ERROR)\b/i);
+    details.databaseDiagnostic = safeDiagnostic?.[0] || 'unclassified D1 failure';
+  }
+  console.error(`[reviews] ${event}`, details);
 }
 
 function cleanText(value, limit) {
@@ -99,7 +106,7 @@ async function submitReview(request, env, origin) {
       "INSERT OR IGNORE INTO review_requests (request_id, state, created_at) VALUES (?, 'pending', unixepoch())"
     ).bind(review.requestId).run();
   } catch (error) {
-    logFailure('d1_claim_failed', error);
+    logFailure('d1_claim_failed', error, true);
     return json({ ok: false, error: 'Review database unavailable. Please try again shortly.' }, 503, origin);
   }
   if (!claim.meta?.changes) {
@@ -108,7 +115,7 @@ async function submitReview(request, env, origin) {
       prior = await env.REVIEW_DB.prepare('SELECT state FROM review_requests WHERE request_id = ?')
         .bind(review.requestId).first();
     } catch (error) {
-      logFailure('d1_duplicate_check_failed', error);
+      logFailure('d1_duplicate_check_failed', error, true);
       return json({ ok: false, error: 'Review database unavailable. Please try again shortly.' }, 503, origin);
     }
     if (prior?.state === 'delivered') return json({ ok: true, duplicate: true }, 200, origin);
@@ -148,7 +155,7 @@ async function submitReview(request, env, origin) {
       await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE request_id = ? AND state = 'pending'")
         .bind(review.requestId).run();
     } catch (error) {
-      logFailure('d1_failed_delivery_cleanup_failed', error);
+      logFailure('d1_failed_delivery_cleanup_failed', error, true);
     }
     return json({ ok: false, error: 'Discord could not accept the review. Please try again.' }, 502, origin);
   }
@@ -157,7 +164,7 @@ async function submitReview(request, env, origin) {
     await env.REVIEW_DB.prepare("UPDATE review_requests SET state = 'delivered' WHERE request_id = ?")
       .bind(review.requestId).run();
   } catch (error) {
-    logFailure('d1_delivery_mark_failed', error);
+    logFailure('d1_delivery_mark_failed', error, true);
     // Discord accepted the embed; report success even if deduplication bookkeeping had a fault.
     return json({ ok: true, duplicate: false }, 200, origin);
   }
