@@ -1,3 +1,5 @@
+const WORKER_URL = "https://xk-online-shop.kledistanaj353.workers.dev/";
+
 (() => {
   const STORAGE_KEY = 'xk-online-shop-bag';
   const bag = loadBag();
