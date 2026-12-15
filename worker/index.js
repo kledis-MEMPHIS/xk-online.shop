@@ -160,7 +160,7 @@ async function submitReview(request, env, origin) {
   if (errors.length) return json({ ok: false, error: errors.join(' ') }, 400, origin);
 
   if (!isValidDiscordWebhookUrl(webhookUrl)) {
-    console.error('[reviews] invalid_webhook_secret_format');
+    console.error('[reviews] discord_url_validation_failed');
     return json({ ok: false, error: 'Review service is not configured.' }, 503, origin);
   }
 
@@ -207,7 +207,8 @@ async function submitReview(request, env, origin) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }, null, 0),
-      redirect: 'error'
+      // Do not follow redirects with customer data; inspect the response status instead.
+      redirect: 'manual'
     });
   } catch (error) {
     logFailure('discord_request_failed', error);
@@ -215,7 +216,12 @@ async function submitReview(request, env, origin) {
   }
 
   if (!discordResponse?.ok) {
-    if (discordResponse) console.error('[reviews] discord_rejected', { status: discordResponse.status });
+    if (discordResponse) {
+      const event = discordResponse.status >= 300 && discordResponse.status < 400
+        ? 'discord_redirect_rejected'
+        : 'discord_http_rejected';
+      console.error(`[reviews] ${event}`, { status: discordResponse.status });
+    }
     try {
       await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE request_id = ? AND state = 'pending'")
         .bind(review.requestId).run();
