@@ -1,0 +1,8 @@
+name = "xk-shop-review-notifications"
+main = "worker/index.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "REVIEW_DB"
+database_name = "xk-shop-reviews"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
