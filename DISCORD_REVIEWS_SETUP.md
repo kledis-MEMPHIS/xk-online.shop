@@ -1,6 +1,6 @@
 # Private Discord review notifications
 
-GitHub Pages serves the shop files but cannot safely keep a Discord webhook secret. The review form therefore posts to the Cloudflare Worker in `worker/index.js`; only that Worker sends the embed to Discord. The webhook URL is held in the Worker secret `DISCORD_WEBHOOK_URL` and is not part of the website source.
+GitHub Pages serves the shop files but cannot safely keep a Discord webhook secret. The review form therefore posts to the Cloudflare Worker in `worker/index.js`; only that Worker sends the embed to Discord. The webhook URL is held in the Worker secret `DISCORD_WEBHOOK` (with `DISCORD_WEBHOOK_URL` accepted as a backward-compatible fallback) and is not part of the website source.
 
 ## 1. Replace the exposed webhook
 
@@ -26,8 +26,8 @@ The table stores only request IDs and delivery state, not review content. Old ID
 
 In the Cloudflare dashboard, open **Workers & Pages → xk-online-shop → Settings → Variables and Secrets**. Add:
 
-- Secret `DISCORD_WEBHOOK_URL`: the newly regenerated Discord webhook URL.
-- Variable `ALLOWED_ORIGIN`: the exact origin of your GitHub Pages site, such as `https://your-name.github.io`. For a custom domain, use its origin, such as `https://shop.example.com`. Do not include a path or trailing slash. Multiple origins can be comma-separated if needed.
+- Secret `DISCORD_WEBHOOK`: the newly regenerated Discord webhook URL. The Worker also accepts the legacy secret name `DISCORD_WEBHOOK_URL` as a fallback.
+- Variable `ALLOWED_ORIGIN`: the exact origin of your GitHub Pages site, such as `https://kledis-memphis.github.io`. Do not include a project path or trailing slash. Multiple origins can be comma-separated if needed. The repository's `wrangler.toml` sets the GitHub Pages origin for this project.
 
 Deploy from the project directory:
 
@@ -41,7 +41,7 @@ Cloudflare prints a Worker URL such as `https://xk-online-shop.<account>.workers
 
 ## 4. Point the GitHub Pages form at the Worker
 
-In `index.html`, replace `https://YOUR-WORKER.workers.dev/api/reviews` in the review form's `action` with your deployed URL plus `/api/reviews`. The shared JavaScript reads the form action, so no other endpoint setting is needed. Commit and push the website changes so GitHub Pages publishes them.
+The review form and shared JavaScript target `https://xk-online-shop.kledistanaj353.workers.dev/api/reviews`. Keep the form action and `WORKER_URL` in `script.js` in sync if the Worker hostname changes. Commit and push the website changes so GitHub Pages publishes them.
 
 ## 5. Test the integration
 

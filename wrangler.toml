@@ -2,6 +2,9 @@ name = "xk-online-shop"
 main = "worker/index.js"
 compatibility_date = "2025-01-01"
 
+[vars]
+ALLOWED_ORIGIN = "https://kledis-memphis.github.io"
+
 [[d1_databases]]
 binding = "REVIEW_DB"
 database_name = "xk-shop-reviews"

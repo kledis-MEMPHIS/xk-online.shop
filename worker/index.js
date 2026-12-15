@@ -14,8 +14,16 @@ const json = (body, status, origin) => new Response(JSON.stringify(body), {
 
 function validOrigin(request, env) {
   const origin = request.headers.get('Origin');
-  const allowed = (env.ALLOWED_ORIGIN || '').split(',').map((value) => value.trim()).filter(Boolean);
+  const allowed = [
+    'https://kledis-memphis.github.io',
+    ...(env.ALLOWED_ORIGIN || '').split(',').map((value) => value.trim()).filter(Boolean)
+  ];
   return origin && allowed.includes(origin) ? origin : null;
+}
+
+function logFailure(event, error) {
+  // Never log request bodies, customer fields, Discord responses, or secret URLs.
+  console.error(`[reviews] ${event}`, { errorType: error?.name || 'Error' });
 }
 
 function cleanText(value, limit) {
@@ -46,8 +54,15 @@ function validateReview(data) {
 }
 
 async function submitReview(request, env, origin) {
-  if (!env.DISCORD_WEBHOOK_URL) return json({ ok: false, error: 'Review notifications are not configured.' }, 503, origin);
-  if (!env.REVIEW_DB) return json({ ok: false, error: 'Review service is not configured.' }, 503, origin);
+  const webhookUrl = env.DISCORD_WEBHOOK || env.DISCORD_WEBHOOK_URL;
+  if (!webhookUrl) {
+    console.error('[reviews] missing_webhook_secret', { expected: 'DISCORD_WEBHOOK' });
+    return json({ ok: false, error: 'Review notifications are not configured.' }, 503, origin);
+  }
+  if (!env.REVIEW_DB) {
+    console.error('[reviews] missing_d1_binding', { expected: 'REVIEW_DB' });
+    return json({ ok: false, error: 'Review service is not configured.' }, 503, origin);
+  }
   if (!request.headers.get('content-type')?.includes('application/json')) {
     return json({ ok: false, error: 'Send the review as JSON.' }, 415, origin);
   }
@@ -72,18 +87,30 @@ async function submitReview(request, env, origin) {
   const { review, errors } = validateReview(data || {});
   if (errors.length) return json({ ok: false, error: errors.join(' ') }, 400, origin);
 
-  const webhook = new URL(env.DISCORD_WEBHOOK_URL);
+  const webhook = new URL(webhookUrl);
   if (webhook.protocol !== 'https:' || webhook.hostname !== 'discord.com' || !webhook.pathname.startsWith('/api/webhooks/')) {
     return json({ ok: false, error: 'Review service is not configured.' }, 503, origin);
   }
 
-  await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE created_at < unixepoch() - 2592000").run();
-  const claim = await env.REVIEW_DB.prepare(
-    "INSERT OR IGNORE INTO review_requests (request_id, state, created_at) VALUES (?, 'pending', unixepoch())"
-  ).bind(review.requestId).run();
+  let claim;
+  try {
+    await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE created_at < unixepoch() - 2592000").run();
+    claim = await env.REVIEW_DB.prepare(
+      "INSERT OR IGNORE INTO review_requests (request_id, state, created_at) VALUES (?, 'pending', unixepoch())"
+    ).bind(review.requestId).run();
+  } catch (error) {
+    logFailure('d1_claim_failed', error);
+    return json({ ok: false, error: 'Review database unavailable. Please try again shortly.' }, 503, origin);
+  }
   if (!claim.meta?.changes) {
-    const prior = await env.REVIEW_DB.prepare('SELECT state FROM review_requests WHERE request_id = ?')
-      .bind(review.requestId).first();
+    let prior;
+    try {
+      prior = await env.REVIEW_DB.prepare('SELECT state FROM review_requests WHERE request_id = ?')
+        .bind(review.requestId).first();
+    } catch (error) {
+      logFailure('d1_duplicate_check_failed', error);
+      return json({ ok: false, error: 'Review database unavailable. Please try again shortly.' }, 503, origin);
+    }
     if (prior?.state === 'delivered') return json({ ok: true, duplicate: true }, 200, origin);
     return json({ ok: false, error: 'This review is already being processed. Please wait and try again.' }, 409, origin);
   }
@@ -104,33 +131,48 @@ async function submitReview(request, env, origin) {
 
   let discordResponse;
   try {
-    discordResponse = await fetch(env.DISCORD_WEBHOOK_URL, {
+    discordResponse = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }, null, 0),
       redirect: 'error'
     });
-  } catch {
+  } catch (error) {
+    logFailure('discord_request_failed', error);
     discordResponse = null;
   }
 
   if (!discordResponse?.ok) {
-    await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE request_id = ? AND state = 'pending'")
-      .bind(review.requestId).run();
+    if (discordResponse) console.error('[reviews] discord_rejected', { status: discordResponse.status });
+    try {
+      await env.REVIEW_DB.prepare("DELETE FROM review_requests WHERE request_id = ? AND state = 'pending'")
+        .bind(review.requestId).run();
+    } catch (error) {
+      logFailure('d1_failed_delivery_cleanup_failed', error);
+    }
     return json({ ok: false, error: 'Discord could not accept the review. Please try again.' }, 502, origin);
   }
 
-  await env.REVIEW_DB.prepare("UPDATE review_requests SET state = 'delivered' WHERE request_id = ?")
-    .bind(review.requestId).run();
+  try {
+    await env.REVIEW_DB.prepare("UPDATE review_requests SET state = 'delivered' WHERE request_id = ?")
+      .bind(review.requestId).run();
+  } catch (error) {
+    logFailure('d1_delivery_mark_failed', error);
+    // Discord accepted the embed; report success even if deduplication bookkeeping had a fault.
+    return json({ ok: true, duplicate: false }, 200, origin);
+  }
   return json({ ok: true, duplicate: false }, 200, origin);
 }
 
 export default {
   async fetch(request, env) {
-    const origin = validOrigin(request, env);
-    if (!origin) return json({ ok: false, error: 'This site is not allowed to submit reviews.' }, 403);
     const url = new URL(request.url);
-    if (url.pathname !== '/api/reviews') return json({ ok: false, error: 'Not found.' }, 404, origin);
+    if (url.pathname !== '/api/reviews') return json({ ok: false, error: 'Not found.' }, 404);
+    const origin = validOrigin(request, env);
+    if (!origin) {
+      console.warn('[reviews] origin_rejected', { origin: request.headers.get('Origin') || 'missing' });
+      return json({ ok: false, error: 'This site is not allowed to submit reviews.' }, 403);
+    }
     if (request.method === 'OPTIONS') return new Response(null, {
       status: 204,
       headers: {
@@ -144,7 +186,8 @@ export default {
     if (request.method !== 'POST') return json({ ok: false, error: 'Method not allowed.' }, 405, origin);
     try {
       return await submitReview(request, env, origin);
-    } catch {
+    } catch (error) {
+      logFailure('request_processing_failed', error);
       return json({ ok: false, error: 'The review service encountered an error. Please try again.' }, 500, origin);
     }
   }

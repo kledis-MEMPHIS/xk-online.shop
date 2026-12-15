@@ -1,4 +1,4 @@
-const WORKER_URL = "https://xk-online-shop.kledistanaj353.workers.dev/";
+const WORKER_URL = 'https://xk-online-shop.kledistanaj353.workers.dev/api/reviews';
 
 (() => {
   const STORAGE_KEY = 'xk-online-shop-bag';
@@ -289,7 +289,7 @@ const WORKER_URL = "https://xk-online-shop.kledistanaj353.workers.dev/";
     const form = document.querySelector('#review-form');
     if (!form) return;
     const status = form.querySelector('.form-status');
-    const endpoint = form.action;
+    const endpoint = WORKER_URL;
     const submitButton = form.querySelector('[type="submit"]');
     let requestId = crypto.randomUUID();
 
@@ -307,7 +307,7 @@ const WORKER_URL = "https://xk-online-shop.kledistanaj353.workers.dev/";
       }
 
       if (endpoint.includes('YOUR-WORKER')) {
-        status.textContent = 'Review notifications are not configured yet. Set the Worker URL in script.js after deployment.';
+        status.textContent = 'Review notifications are not configured yet. Set the Worker URL in the review form configuration.';
         status.classList.add('is-warning');
         return;
       }
