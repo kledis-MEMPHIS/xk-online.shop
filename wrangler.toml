@@ -5,4 +5,4 @@ compatibility_date = "2025-01-01"
 [[d1_databases]]
 binding = "REVIEW_DB"
 database_name = "xk-shop-reviews"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "14a7c8c7-dd42-4c00-a722-b39391ed1014"
