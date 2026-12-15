@@ -24,7 +24,7 @@ The table stores only request IDs and delivery state, not review content. Old ID
 
 ## 3. Set Worker configuration and deploy
 
-In the Cloudflare dashboard, open **Workers & Pages → xk-shop-review-notifications → Settings → Variables and Secrets**. Add:
+In the Cloudflare dashboard, open **Workers & Pages → xk-online-shop → Settings → Variables and Secrets**. Add:
 
 - Secret `DISCORD_WEBHOOK_URL`: the newly regenerated Discord webhook URL.
 - Variable `ALLOWED_ORIGIN`: the exact origin of your GitHub Pages site, such as `https://your-name.github.io`. For a custom domain, use its origin, such as `https://shop.example.com`. Do not include a path or trailing slash. Multiple origins can be comma-separated if needed.
@@ -37,7 +37,7 @@ npx wrangler deploy
 
 To reduce spam against the public Worker endpoint, add a Cloudflare rate-limiting rule for `/api/reviews` (for example, 5 requests per minute per IP) in the zone/security rules used by the Worker hostname. Keep the limit generous enough for shared networks and adjust after observing normal traffic.
 
-Cloudflare prints a Worker URL such as `https://xk-shop-review-notifications.<account>.workers.dev`.
+Cloudflare prints a Worker URL such as `https://xk-online-shop.<account>.workers.dev`.
 
 ## 4. Point the GitHub Pages form at the Worker
 
